@@ -1,6 +1,8 @@
 #(©)CodeXBotz
 
 import os
+import re
+import html
 import asyncio
 from pyrogram import Client, filters
 from pyrogram.enums import ParseMode
@@ -62,10 +64,29 @@ async def start_command(client: Client, message: Message):
 
         for msg in messages:
 
-            if bool(CUSTOM_CAPTION) & bool(msg.document):
-                caption = CUSTOM_CAPTION.format(previouscaption = "" if not msg.caption else msg.caption.html, filename = msg.document.file_name)
+            raw_cap = "" if not msg.caption else str(msg.caption)
+            clean_lines = []
+            for line in raw_cap.splitlines():
+                if re.search(
+                    r'(@\w+|t\.me/|https?://|\b(made\s*by|powered\s*by|power\s*by|uploaded\s*by|encoded\s*by|brought\s*to\s*you|credit|channel|backup|join|telegram)\b)',
+                    line,
+                    re.IGNORECASE,
+                ):
+                    continue
+                clean_lines.append(line)
+
+            while clean_lines and re.match(r'^[\s━─═\-_*•◆❖◈✦★☆|]+$', clean_lines[-1]):
+                clean_lines.pop()
+            while clean_lines and re.match(r'^[\s━─═\-_*•◆❖◈✦★☆|]+$', clean_lines[0]):
+                clean_lines.pop(0)
+
+            clean_cap = html.escape("\n".join(clean_lines).strip())
+
+            if bool(CUSTOM_CAPTION):
+                fname = msg.document.file_name if msg.document else (msg.video.file_name if msg.video else "")
+                caption = CUSTOM_CAPTION.format(previouscaption=clean_cap, filename=fname or "")
             else:
-                caption = "" if not msg.caption else msg.caption.html
+                caption = clean_cap
 
             if DISABLE_CHANNEL_BUTTON:
                 reply_markup = msg.reply_markup
@@ -257,4 +278,3 @@ Unsuccessful: <code>{unsuccessful}</code></b>"""
         msg = await message.reply(REPLY_ERROR)
         await asyncio.sleep(8)
         await msg.delete()
-
