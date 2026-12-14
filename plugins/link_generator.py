@@ -57,7 +57,7 @@ batch_buffer = {"first_id": None, "last_id": None, "count": 0, "task": None}
 
 
 async def _finalize_auto_batch(client: Client):
-    await asyncio.sleep(15)
+    await asyncio.sleep(20)
     first_id = batch_buffer["first_id"]
     last_id = batch_buffer["last_id"]
     count = batch_buffer["count"]
