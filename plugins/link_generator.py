@@ -1,6 +1,7 @@
 #(©)CodeXBotz
 
 import os
+import ssl
 import json
 import asyncio
 import urllib.parse
@@ -15,35 +16,44 @@ SHORTENER_API = os.environ.get("SHORTENER_API", "22a3920f7ead0c234a2c73c13e3f6b5
 SHORTENER_BASE = os.environ.get("SHORTENER_BASE", "https://arolinks.com/api").strip()
 
 
-def _fetch_short_url(long_url: str) -> str:
+def _fetch_short_url(long_url: str):
     if not SHORTENER_API:
-        return ""
+        return "", "API key missing"
     try:
         encoded_url = urllib.parse.quote(long_url, safe="")
         api_url = f"{SHORTENER_BASE}?api={SHORTENER_API}&url={encoded_url}&format=text"
-        req = urllib.request.Request(api_url, headers={"User-Agent": "Mozilla/5.0"})
-        with urllib.request.urlopen(req, timeout=15) as resp:
+        req = urllib.request.Request(
+            api_url,
+            headers={
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+                "Accept": "*/*",
+            },
+        )
+        ctx = ssl._create_unverified_context()
+        with urllib.request.urlopen(req, timeout=15, context=ctx) as resp:
             raw = resp.read().decode("utf-8", errors="ignore").strip()
         if raw.startswith("http"):
-            return raw.splitlines()[0].strip()
+            return raw.splitlines()[0].strip(), ""
         try:
             data = json.loads(raw)
             for key in ("shortenedUrl", "short_url", "shorturl", "url", "link"):
                 if isinstance(data, dict) and data.get(key):
-                    return str(data[key]).strip()
+                    return str(data[key]).strip(), ""
+            if isinstance(data, dict) and data.get("message"):
+                return "", str(data["message"])
         except Exception:
             pass
+        return "", raw[:120] or "Empty API response"
     except Exception as e:
-        print(f"Shortener error: {e}")
-    return ""
+        return "", str(e)
 
 
-async def shorten_url(long_url: str) -> str:
+async def shorten_url(long_url: str):
     return await asyncio.to_thread(_fetch_short_url, long_url)
 
 
-# --- AUTO-BATCH ON DB CHANNEL FORWARD ---
-batch_buffer = {"first_id": None, "last_id": None, "count": 0, "sender_id": None, "task": None}
+# --- AUTO-BATCH ON DB CHANNEL FORWARD (group=1 avoids channel_post.py conflict) ---
+batch_buffer = {"first_id": None, "last_id": None, "count": 0, "task": None}
 
 
 async def _finalize_auto_batch(client: Client):
@@ -51,12 +61,10 @@ async def _finalize_auto_batch(client: Client):
     first_id = batch_buffer["first_id"]
     last_id = batch_buffer["last_id"]
     count = batch_buffer["count"]
-    sender_id = batch_buffer["sender_id"]
 
     batch_buffer["first_id"] = None
     batch_buffer["last_id"] = None
     batch_buffer["count"] = 0
-    batch_buffer["sender_id"] = None
     batch_buffer["task"] = None
 
     if not first_id or not client.db_channel:
@@ -70,10 +78,7 @@ async def _finalize_auto_batch(client: Client):
 
     base64_string = await encode(raw_str)
     direct_link = f"https://t.me/{client.username}?start={base64_string}"
-    short_link = await shorten_url(direct_link)
-
-    admin_list = list(ADMINS) if isinstance(ADMINS, (list, tuple, set)) else [ADMINS]
-    target_id = sender_id if (sender_id and sender_id in admin_list) else admin_list[0]
+    short_link, err = await shorten_url(direct_link)
 
     if short_link:
         msg_text = (
@@ -85,24 +90,28 @@ async def _finalize_auto_batch(client: Client):
     else:
         msg_text = (
             f"<b>✅ Auto-Batch Ready ({count} Files)</b>\n\n"
-            f"<b>🤖 Direct Link:</b> <code>{direct_link}</code>"
+            f"<b>🤖 Direct Link:</b> <code>{direct_link}</code>\n"
+            f"<b>⚠️ Shortener note:</b> <code>{err}</code>"
         )
         btn_url = direct_link
 
-    try:
-        await client.send_message(
-            chat_id=target_id,
-            text=msg_text,
-            disable_web_page_preview=True,
-            reply_markup=InlineKeyboardMarkup(
-                [[InlineKeyboardButton("🔁 Share URL", url=f"https://telegram.me/share/url?url={btn_url}")]]
-            ),
-        )
-    except Exception as e:
-        print(f"Failed to send auto-batch DM: {e}")
+    admin_list = list(ADMINS) if isinstance(ADMINS, (list, tuple, set)) else [ADMINS]
+    for admin_id in admin_list:
+        try:
+            await client.send_message(
+                chat_id=admin_id,
+                text=msg_text,
+                disable_web_page_preview=True,
+                reply_markup=InlineKeyboardMarkup(
+                    [[InlineKeyboardButton("🔁 Share URL", url=f"https://telegram.me/share/url?url={btn_url}")]]
+                ),
+            )
+            break
+        except Exception as e:
+            print(f"Failed to send auto-batch DM to {admin_id}: {e}")
 
 
-@Bot.on_message(filters.channel & (filters.video | filters.document))
+@Bot.on_message(filters.channel & (filters.video | filters.document), group=1)
 async def watch_db_channel(client: Client, message: Message):
     if not client.db_channel or message.chat.id != client.db_channel.id:
         return
@@ -111,8 +120,6 @@ async def watch_db_channel(client: Client, message: Message):
         batch_buffer["first_id"] = message.id
     batch_buffer["last_id"] = message.id
     batch_buffer["count"] += 1
-    if message.from_user:
-        batch_buffer["sender_id"] = message.from_user.id
 
     if batch_buffer["task"] and not batch_buffer["task"].done():
         batch_buffer["task"].cancel()
@@ -153,5 +160,50 @@ async def batch(client: Client, message: Message):
             break
         await second_message.reply("❌ Error\n\nthis Forwarded Post is not from my DB Channel or this Link is taken from DB Channel", quote=True)
 
-    string = f"get-{f_msg_id * abs(client.db_channel.id)}-{s_msg_id * abs(
+    string = f"get-{f_msg_id * abs(client.db_channel.id)}-{s_msg_id * abs(client.db_channel.id)}"
+    base64_string = await encode(string)
+    link = f"https://t.me/{client.username}?start={base64_string}"
+    short_link, err = await shorten_url(link)
+
+    if short_link:
+        out = f"<b>Here is your link</b>\n\n<b>🔗 Short:</b> <code>{short_link}</code>\n<b>🤖 Direct:</b> <code>{link}</code>"
+        share_target = short_link
+    else:
+        out = f"<b>Here is your link</b>\n\n<b>🤖 Direct:</b> <code>{link}</code>\n<b>⚠️ Shortener:</b> <code>{err}</code>"
+        share_target = link
+
+    reply_markup = InlineKeyboardMarkup([[InlineKeyboardButton("🔁 Share URL", url=f"https://telegram.me/share/url?url={share_target}")]])
+    await second_message.reply_text(out, quote=True, reply_markup=reply_markup, disable_web_page_preview=True)
+
+
+@Bot.on_message(filters.private & filters.user(ADMINS) & filters.command("genlink"))
+async def link_generator(client: Client, message: Message):
+    while True:
+        try:
+            channel_message = await client.ask(
+                text="Forward Message from the DB Channel (with Quotes)..\nor Send the DB Channel Post link",
+                chat_id=message.from_user.id,
+                filters=(filters.forwarded | (filters.text & ~filters.forwarded)),
+                timeout=60,
+            )
+        except Exception:
+            return
+        msg_id = await get_message_id(client, channel_message)
+        if msg_id:
+            break
+        await channel_message.reply("❌ Error\n\nthis Forwarded Post is not from my DB Channel or this Link is not taken from DB Channel", quote=True)
+
+    base64_string = await encode(f"get-{msg_id * abs(client.db_channel.id)}")
+    link = f"https://t.me/{client.username}?start={base64_string}"
+    short_link, err = await shorten_url(link)
+
+    if short_link:
+        out = f"<b>Here is your link</b>\n\n<b>🔗 Short:</b> <code>{short_link}</code>\n<b>🤖 Direct:</b> <code>{link}</code>"
+        share_target = short_link
+    else:
+        out = f"<b>Here is your link</b>\n\n<b>🤖 Direct:</b> <code>{link}</code>\n<b>⚠️ Shortener:</b> <code>{err}</code>"
+        share_target = link
+
+    reply_markup = InlineKeyboardMarkup([[InlineKeyboardButton("🔁 Share URL", url=f"https://telegram.me/share/url?url={share_target}")]])
+    await channel_message.reply_text(out, quote=True, reply_markup=reply_markup, disable_web_page_preview=True)
     
