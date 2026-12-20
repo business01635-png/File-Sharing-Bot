@@ -11,6 +11,7 @@ from pyrogram.types import Message, InlineKeyboardMarkup, InlineKeyboardButton
 from bot import Bot
 from config import ADMINS
 from helper_func import encode, get_message_id
+from database.database import save_batch
 
 SHORTENER_API = os.environ.get("SHORTENER_API", "22a3920f7ead0c234a2c73c13e3f6b5e190f7212").strip()
 SHORTENER_BASE = os.environ.get("SHORTENER_BASE", "https://arolinks.com/api").strip()
@@ -69,15 +70,15 @@ async def _finalize_auto_batch(client: Client):
 
     print(f"[AUTO-BATCH] Finalizing batch: count={count}, ids={msg_ids}")
 
-    db_id = abs(client.db_channel.id)
     if count == 1:
-        raw_str = f"get-{msg_ids[0] * db_id}"
+        db_id = abs(client.db_channel.id)
+        base64_string = await encode(f"get-{msg_ids[0] * db_id}")
+        payload = base64_string
     else:
-        encoded_ids = "_".join(str(mid * db_id) for mid in msg_ids)
-        raw_str = f"ids-{encoded_ids}"
+        batch_id = await save_batch(msg_ids)
+        payload = f"batch_{batch_id}"
 
-    base64_string = await encode(raw_str)
-    direct_link = f"https://t.me/{client.username}?start={base64_string}"
+    direct_link = f"https://t.me/{client.username}?start={payload}"
     short_link, err = await shorten_url(direct_link)
 
     if short_link:
