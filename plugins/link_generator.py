@@ -57,7 +57,7 @@ batch_buffer = {"first_id": None, "last_id": None, "count": 0, "task": None}
 
 
 async def _finalize_auto_batch(client: Client):
-    await asyncio.sleep(20)
+    await asyncio.sleep(35)
     first_id = batch_buffer["first_id"]
     last_id = batch_buffer["last_id"]
     count = batch_buffer["count"]
@@ -67,8 +67,13 @@ async def _finalize_auto_batch(client: Client):
     batch_buffer["count"] = 0
     batch_buffer["task"] = None
 
-    if not first_id or not client.db_channel:
+    if not first_id or not last_id or not client.db_channel:
         return
+
+    if first_id > last_id:
+        first_id, last_id = last_id, first_id
+
+    print(f"[AUTO-BATCH] Finalizing batch: first_id={first_id}, last_id={last_id}, count={count}")
 
     db_id = abs(client.db_channel.id)
     if first_id == last_id:
@@ -206,4 +211,3 @@ async def link_generator(client: Client, message: Message):
 
     reply_markup = InlineKeyboardMarkup([[InlineKeyboardButton("🔁 Share URL", url=f"https://telegram.me/share/url?url={share_target}")]])
     await channel_message.reply_text(out, quote=True, reply_markup=reply_markup, disable_web_page_preview=True)
-    
