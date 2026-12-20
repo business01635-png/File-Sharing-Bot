@@ -1,4 +1,4 @@
-#(©)CodeXBotz
+#(©)Codexbotz
 
 import os
 import ssl
@@ -53,33 +53,28 @@ async def shorten_url(long_url: str):
 
 
 # --- AUTO-BATCH ON DB CHANNEL FORWARD (group=1 avoids channel_post.py conflict) ---
-batch_buffer = {"first_id": None, "last_id": None, "count": 0, "task": None}
+batch_buffer = {"msg_ids": [], "task": None}
 
 
 async def _finalize_auto_batch(client: Client):
     await asyncio.sleep(35)
-    first_id = batch_buffer["first_id"]
-    last_id = batch_buffer["last_id"]
-    count = batch_buffer["count"]
+    msg_ids = list(batch_buffer["msg_ids"])
+    count = len(msg_ids)
 
-    batch_buffer["first_id"] = None
-    batch_buffer["last_id"] = None
-    batch_buffer["count"] = 0
+    batch_buffer["msg_ids"] = []
     batch_buffer["task"] = None
 
-    if not first_id or not last_id or not client.db_channel:
+    if not msg_ids or not client.db_channel:
         return
 
-    if first_id > last_id:
-        first_id, last_id = last_id, first_id
-
-    print(f"[AUTO-BATCH] Finalizing batch: first_id={first_id}, last_id={last_id}, count={count}")
+    print(f"[AUTO-BATCH] Finalizing batch: count={count}, ids={msg_ids}")
 
     db_id = abs(client.db_channel.id)
-    if first_id == last_id:
-        raw_str = f"get-{first_id * db_id}"
+    if count == 1:
+        raw_str = f"get-{msg_ids[0] * db_id}"
     else:
-        raw_str = f"get-{first_id * db_id}-{last_id * db_id}"
+        encoded_ids = "_".join(str(mid * db_id) for mid in msg_ids)
+        raw_str = f"ids-{encoded_ids}"
 
     base64_string = await encode(raw_str)
     direct_link = f"https://t.me/{client.username}?start={base64_string}"
@@ -121,10 +116,8 @@ async def watch_db_channel(client: Client, message: Message):
     if not client.db_channel or message.chat.id != client.db_channel.id:
         return
 
-    if batch_buffer["first_id"] is None:
-        batch_buffer["first_id"] = message.id
-    batch_buffer["last_id"] = message.id
-    batch_buffer["count"] += 1
+    if message.id not in batch_buffer["msg_ids"]:
+        batch_buffer["msg_ids"].append(message.id)
 
     if batch_buffer["task"] and not batch_buffer["task"].done():
         batch_buffer["task"].cancel()
