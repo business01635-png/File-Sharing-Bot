@@ -12,7 +12,7 @@ from pyrogram.errors import FloodWait, UserIsBlocked, InputUserDeactivated
 from bot import Bot
 from config import ADMINS, FORCE_MSG, START_MSG, CUSTOM_CAPTION, DISABLE_CHANNEL_BUTTON, PROTECT_CONTENT, START_PIC, AUTO_DELETE_TIME, AUTO_DELETE_MSG, JOIN_REQUEST_ENABLE, FORCE_SUB_CHANNEL
 from helper_func import subscribed, decode, get_messages, delete_file
-from database.database import add_user, del_user, full_userbase, present_user
+from database.database import add_user, del_user, full_userbase, present_user, get_batch
 
 
 @Bot.on_message(filters.command('start') & filters.private & subscribed)
@@ -26,19 +26,18 @@ async def start_command(client: Client, message: Message):
     text = message.text
     if len(text) > 7:
         try:
-            base64_string = text.split(" ", 1)[1]
+            payload = text.split(" ", 1)[1].strip()
         except:
             return
-        string = await decode(base64_string)
+
         db_abs = abs(client.db_channel.id)
         ids = []
 
-        if string.startswith("ids-"):
-            raw_parts = string.split("-")[1:]
-            for part in raw_parts:
-                if part.isdigit():
-                    ids.append(int(int(part) / db_abs))
+        if payload.startswith("batch_"):
+            batch_id = payload.replace("batch_", "", 1).strip()
+            ids = await get_batch(batch_id)
         else:
+            string = await decode(payload)
             argument = string.split("-")
             if len(argument) == 3:
                 try:
