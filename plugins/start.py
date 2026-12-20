@@ -30,28 +30,41 @@ async def start_command(client: Client, message: Message):
         except:
             return
         string = await decode(base64_string)
-        argument = string.split("-")
-        if len(argument) == 3:
-            try:
-                start = int(int(argument[1]) / abs(client.db_channel.id))
-                end = int(int(argument[2]) / abs(client.db_channel.id))
-            except:
-                return
-            if start <= end:
-                ids = range(start, end + 1)
-            else:
-                ids = []
-                i = start
-                while True:
-                    ids.append(i)
-                    i -= 1
-                    if i < end:
-                        break
-        elif len(argument) == 2:
-            try:
-                ids = [int(int(argument[1]) / abs(client.db_channel.id))]
-            except:
-                return
+        db_abs = abs(client.db_channel.id)
+        ids = []
+
+        if string.startswith("ids-"):
+            raw_parts = string.split("-")[1:]
+            for part in raw_parts:
+                if part.isdigit():
+                    ids.append(int(int(part) / db_abs))
+        else:
+            argument = string.split("-")
+            if len(argument) == 3:
+                try:
+                    start = int(int(argument[1]) / db_abs)
+                    end = int(int(argument[2]) / db_abs)
+                except:
+                    return
+                if start <= end:
+                    ids = list(range(start, end + 1))
+                else:
+                    ids = []
+                    i = start
+                    while True:
+                        ids.append(i)
+                        i -= 1
+                        if i < end:
+                            break
+            elif len(argument) == 2:
+                try:
+                    ids = [int(int(argument[1]) / db_abs)]
+                except:
+                    return
+
+        if not ids:
+            return
+
         temp_msg = await message.reply("Please wait...")
         try:
             messages = await get_messages(client, ids)
@@ -293,4 +306,3 @@ Unsuccessful: <code>{unsuccessful}</code></b>"""
         msg = await message.reply(REPLY_ERROR)
         await asyncio.sleep(8)
         await msg.delete()
-        
