@@ -15,77 +15,23 @@ from config import (
     DISABLE_CHANNEL_BUTTON,
     PROTECT_CONTENT,
     START_PIC,
+    AUTO_DELETE_TIME,
+    AUTO_DELETE_MSG,
     JOIN_REQUEST_ENABLE,
     FORCE_SUB_CHANNEL,
 )
 from helper_func import subscribed, decode, get_messages, delete_file
 from database.database import add_user, del_user, full_userbase, present_user, get_batch
 
-# 5 minutes = 300 seconds
-FIVE_MIN_SECONDS = 300
-FIVE_MIN_NOTICE = (
-    "⚠️ <b>Note:</b> Ye sabhi episodes/files <b>5 minutes</b> baad automatically delete ho jayenge. "
-    "Kripya time se pehle save ya forward/share kar lein."
-)
 
-
-def _episode_sort_key(msg: Message):
-    cap = msg.caption or ""
-    fname = ""
-    if getattr(msg, "video", None) and msg.video.file_name:
-        fname = msg.video.file_name
-    elif getattr(msg, "document", None) and msg.document.file_name:
-        fname = msg.document.file_name
-
-    combined = f"{cap} {fname}"
-    ep_match = re.search(r'(?:ep(?:isode)?|e)[\s._:-]*0*(\d+)', combined, re.IGNORECASE)
-    msg_id = getattr(msg, "id", 0) or 0
-
-    if ep_match:
-        return (0, int(ep_match.group(1)), msg_id)
-    return (1, msg_id, msg_id)
-
-
-def _clean_episode_caption(raw_cap: str) -> str:
-    if not raw_cap:
-        return ""
-
-    credit_pattern = re.compile(
-        r'(@\w+|t\.me/|https?://|▣|『|』|\b('
-        r'made\s*by|powered\s*by|power\s*by|uploaded\s*by|encoded\s*by|'
-        r'brought\s*to\s*you|credit|credits|main\s*channel|channel|'
-        r'backup|join|network|telegram|source\s*code'
-        r')\b)',
-        re.IGNORECASE,
-    )
-
-    clean_lines = []
-    for line in str(raw_cap).splitlines():
-        stripped = line.strip()
-        if not stripped:
-            clean_lines.append("")
-            continue
-        if credit_pattern.search(stripped):
-            continue
-        clean_lines.append(line.rstrip())
-
-    border_pattern = re.compile(r'^[\s━─═\-_*•◆❖◈✦★☆|┌┐└┘├┤┬┴┼]+$')
-    while clean_lines and (not clean_lines[-1].strip() or border_pattern.match(clean_lines[-1].strip())):
-        clean_lines.pop()
-    while clean_lines and (not clean_lines[0].strip() or border_pattern.match(clean_lines[0].strip())):
-        clean_lines.pop(0)
-
-    # Collapse multiple blank lines into max one blank line
-    compacted = []
-    prev_blank = False
-    for line in clean_lines:
-        is_blank = not line.strip()
-        if is_blank and prev_blank:
-            continue
-        compacted.append(line)
-        prev_blank = is_blank
-
-    return html.escape("\n".join(compacted).strip())
+def _dedupe_keep_order(seq):
+    seen = set()
+    out = []
+    for item in seq:
+        if item not in seen:
+            seen.add(item)
+            out.append(item)
+    return out
 
 
 @Bot.on_message(filters.command("start") & filters.private & subscribed)
@@ -98,16 +44,18 @@ async def start_command(client: Client, message: Message):
             pass
 
     text = message.text or ""
-    parts = text.split(maxsplit=1)
+    if len(text) > 7:
+        try:
+            payload = text.split(" ", 1)[1].strip()
+        except Exception:
+            return
 
-    if len(parts) > 1 and parts[1].strip():
-        payload = parts[1].strip()
         db_abs = abs(client.db_channel.id)
         ids = []
 
         if payload.startswith("batch_"):
             batch_id = payload.replace("batch_", "", 1).strip()
-            ids = await get_batch(batch_id)
+            ids = await get_batch(batch_id) or []
         else:
             try:
                 string = await decode(payload)
@@ -118,31 +66,47 @@ async def start_command(client: Client, message: Message):
                     if start <= end:
                         ids = list(range(start, end + 1))
                     else:
-                        ids = list(range(end, start + 1))
+                        ids = []
+                        i = start
+                        while True:
+                            ids.append(i)
+                            i -= 1
+                            if i < end:
+                                break
                 elif len(argument) == 2:
                     ids = [int(int(argument[1]) / db_abs)]
             except Exception:
                 return
 
+        ids = _dedupe_keep_order(ids)
         if not ids:
             return
 
         temp_msg = await message.reply("Please wait...")
         try:
-            raw_messages = await get_messages(client, ids)
+            messages = await get_messages(client, ids)
         except Exception:
             await temp_msg.delete()
             await message.reply_text("Something went wrong..!")
             return
         await temp_msg.delete()
 
-        valid_messages = [m for m in (raw_messages or []) if m and not getattr(m, "empty", False)]
-        valid_messages.sort(key=_episode_sort_key)
-
         track_msgs = []
+        delete_sec = int(AUTO_DELETE_TIME) if AUTO_DELETE_TIME else 300
 
-        for msg in valid_messages:
-            clean_cap = _clean_episode_caption(msg.caption or "")
+        for msg in (messages or []):
+            if not msg or getattr(msg, "empty", False):
+                continue
+
+            raw_cap = "" if not msg.caption else str(msg.caption)
+            # Sirf obvious @username / t.me credit lines hatayein, baaki caption jaisa hai waisa rakhein
+            clean_lines = []
+            for line in raw_cap.splitlines():
+                if re.search(r'(@\w+|t\.me/)', line, re.IGNORECASE):
+                    continue
+                clean_lines.append(line)
+
+            clean_cap = html.escape("\n".join(clean_lines).strip())
 
             if bool(CUSTOM_CAPTION):
                 fname = (
@@ -165,7 +129,7 @@ async def start_command(client: Client, message: Message):
                         reply_markup=reply_markup,
                         protect_content=PROTECT_CONTENT,
                     )
-                    if copied_msg:
+                    if delete_sec > 0 and copied_msg:
                         track_msgs.append(copied_msg)
                     await asyncio.sleep(1.2)
                     break
@@ -176,16 +140,17 @@ async def start_command(client: Client, message: Message):
                     print(f"Error copying message: {e}")
                     break
 
-        if track_msgs:
-            notice_msg = await client.send_message(
+        if delete_sec > 0 and track_msgs:
+            notice_text = (
+                "⚠️ <b>Note:</b> Ye sabhi episodes/files <b>5 minutes</b> baad automatically delete ho jayenge. "
+                "Kripya time se pehle save ya forward/share kar lein."
+            )
+            delete_data = await client.send_message(
                 chat_id=user_id,
-                text=FIVE_MIN_NOTICE,
+                text=notice_text,
                 parse_mode=ParseMode.HTML,
             )
-            msgs_to_delete = list(track_msgs)
-            if notice_msg:
-                msgs_to_delete.append(notice_msg)
-            asyncio.create_task(_delete_after_delay(msgs_to_delete, FIVE_MIN_SECONDS))
+            asyncio.create_task(delete_file(track_msgs, client, delete_data))
 
         return
 
@@ -220,15 +185,6 @@ async def start_command(client: Client, message: Message):
             disable_web_page_preview=True,
             quote=True,
         )
-
-
-async def _delete_after_delay(messages: list, delay_seconds: int):
-    await asyncio.sleep(delay_seconds)
-    for m in messages:
-        try:
-            await m.delete()
-        except Exception:
-            pass
 
 
 # ===================================================================================== #
