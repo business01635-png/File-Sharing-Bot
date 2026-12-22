@@ -1,12 +1,10 @@
-#(©)Codexbotz
-
 import base64
 import re
 import asyncio
 import logging
 from pyrogram import filters
 from pyrogram.enums import ChatMemberStatus
-from config import FORCE_SUB_CHANNEL, ADMINS, AUTO_DELETE_TIME, AUTO_DEL_SUCCESS_MSG
+from config import FORCE_SUB_CHANNEL, ADMINS
 from pyrogram.errors.exceptions.bad_request_400 import UserNotParticipant
 from pyrogram.errors import FloodWait
 
@@ -22,10 +20,9 @@ async def is_subscribed(filter, client, update):
     except UserNotParticipant:
         return False
 
-    if not member.status in [ChatMemberStatus.OWNER, ChatMemberStatus.ADMINISTRATOR, ChatMemberStatus.MEMBER]:
+    if member.status not in [ChatMemberStatus.OWNER, ChatMemberStatus.ADMINISTRATOR, ChatMemberStatus.MEMBER]:
         return False
-    else:
-        return True
+    return True
 
 
 async def encode(string):
@@ -36,9 +33,9 @@ async def encode(string):
 
 
 async def decode(base64_string):
-    base64_string = base64_string.strip("=")  # links generated before this commit will be having = sign, hence striping them to handle padding errors.
+    base64_string = base64_string.strip("=")
     base64_bytes = (base64_string + "=" * (-len(base64_string) % 4)).encode("ascii")
-    string_bytes = base64.urlsafe_b64decode(base64_bytes)
+    string_bytes = base64_urlsafe_b64decode(base64_bytes)
     string = string_bytes.decode("ascii")
     return string
 
@@ -83,11 +80,10 @@ async def get_message_id(client, message):
     if message.forward_from_chat:
         if message.forward_from_chat.id == client.db_channel.id:
             return message.forward_from_message_id
-        else:
-            return 0
-    elif message.forward_sender_name:
         return 0
-    elif message.text:
+    if message.forward_sender_name:
+        return 0
+    if message.text:
         pattern = r"https://t.me/(?:c/)?(.*)/(\d+)"
         matches = re.match(pattern, message.text)
         if not matches:
@@ -100,8 +96,7 @@ async def get_message_id(client, message):
         else:
             if channel_id == client.db_channel.username:
                 return msg_id
-    else:
-        return 0
+    return 0
 
 
 def get_readable_time(seconds: int) -> str:
@@ -127,7 +122,7 @@ def get_readable_time(seconds: int) -> str:
 
 
 async def delete_file(messages, client, process):
-    await asyncio.sleep(AUTO_DELETE_TIME)
+    await asyncio.sleep(300)  # 5 minutes = 300 seconds
     for msg in messages:
         try:
             await client.delete_messages(chat_id=msg.chat.id, message_ids=[msg.id])
@@ -137,7 +132,11 @@ async def delete_file(messages, client, process):
         except Exception as e:
             print(f"The attempt to delete the media {msg.id} was unsuccessful: {e}")
 
-    await process.edit_text(AUTO_DEL_SUCCESS_MSG)
+    if process:
+        try:
+            await process.delete()
+        except Exception:
+            pass
 
 
 subscribed = filters.create(is_subscribed)
